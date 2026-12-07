@@ -21,10 +21,13 @@ final class BatteryMonitor: ObservableObject {
             guard let ctx else { return }
             Unmanaged<BatteryMonitor>.fromOpaque(ctx).takeUnretainedValue().update(initial: false)
         }, ctx)?.takeRetainedValue()
-        if let source { CFRunLoopAddSource(CFRunLoopGetMain(), source, .defaultMode) }
+        if let source { CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes) }
+        // Fallback: the power-source notification doesn't always fire on plug-in.
+        timer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in self?.update(initial: false) }
     }
+    private var timer: Timer?
 
-    private func update(initial: Bool) {
+    fileprivate func update(initial: Bool) {
         guard let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
               let list = IOPSCopyPowerSourcesList(info)?.takeRetainedValue() as? [CFTypeRef] else { return }
         for ps in list {
@@ -124,6 +127,7 @@ final class BrightnessMonitor {
     private typealias GetFn = @convention(c) (UInt32, UnsafeMutablePointer<Float>) -> Int32
     private var getFn: GetFn?
     private var last: Float = -1
+    private var history: [(Date, Float)] = []
     private var keyAt = Date.distantPast
     private var firedAt = Date.distantPast
     private var monitor: Any?
@@ -139,7 +143,8 @@ final class BrightnessMonitor {
             let key = (e.data1 & 0xFFFF0000) >> 16
             if key == 2 || key == 3 { self?.keyAt = Date() }
         }
-        timer = Timer.scheduledTimer(withTimeInterval: 0.12, repeats: true) { [weak self] _ in self?.tick() }
+        timer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in self?.tick() }
+        RunLoop.main.add(timer!, forMode: .common)
     }
 
     private func builtinDisplay() -> CGDirectDisplayID? {
@@ -153,11 +158,15 @@ final class BrightnessMonitor {
         guard let getFn, let d = builtinDisplay() else { return }
         var v: Float = 0
         guard getFn(d, &v) == 0 else { return }
-        defer { last = v }
-        guard last >= 0, abs(v - last) > 0.001 else { return }
         let now = Date()
-        // Auto-brightness drifts slowly; key presses jump. Once shown, keep tracking the animation.
-        if now.timeIntervalSince(keyAt) < 1 || abs(v - last) >= 0.025 || now.timeIntervalSince(firedAt) < 0.4 {
+        history.append((now, v))
+        history.removeAll { now.timeIntervalSince($0.0) > 0.5 }
+        defer { last = v }
+        guard last >= 0, abs(v - last) > 0.0005 else { return }
+        // Auto-brightness drifts slowly; a key press moves ~6% within a fraction of a second.
+        // macOS fades each step, so look at the change over the last half second, not one tick.
+        let swing = history.map { abs(v - $0.1) }.max() ?? 0
+        if now.timeIntervalSince(keyAt) < 1 || swing >= 0.03 || now.timeIntervalSince(firedAt) < 0.6 {
             firedAt = now
             onChange?(v)
         }

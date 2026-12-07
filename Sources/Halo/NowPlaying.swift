@@ -3,8 +3,11 @@ import AppKit
 enum PlayerApp: String, CaseIterable {
     case spotify = "com.spotify.client"
     case music = "com.apple.Music"
+    case ripple = "local.tunebar"
 
-    var name: String { self == .spotify ? "Spotify" : "Music" }
+    var name: String {
+        switch self { case .spotify: "Spotify"; case .music: "Music"; case .ripple: "Ripple" }
+    }
     var isRunning: Bool { !NSRunningApplication.runningApplications(withBundleIdentifier: rawValue).isEmpty }
     var appURL: URL? { NSWorkspace.shared.urlForApplication(withBundleIdentifier: rawValue) }
 }
@@ -20,7 +23,8 @@ struct TrackInfo: Equatable {
     var artURL: String
 }
 
-/// Reads Spotify / Apple Music over AppleScript (macOS no longer lets apps read system-wide Now Playing).
+/// Reads Spotify / Apple Music over AppleScript and Ripple via its distributed notifications
+/// (macOS no longer lets apps read system-wide Now Playing).
 final class NowPlaying: ObservableObject {
     @Published private(set) var info: TrackInfo?
     @Published private(set) var artwork: NSImage?
@@ -33,8 +37,15 @@ final class NowPlaying: ObservableObject {
     private var timer: Timer?
     private var busy = false
     private let sep = "|~|"
+    private var ripple: TrackInfo?   // last state Ripple broadcast
+    private static let rippleState = Notification.Name("local.ripple.nowplaying")
+    private static let rippleCommand = Notification.Name("local.ripple.command")
 
     func start() {
+        DistributedNotificationCenter.default().addObserver(forName: Self.rippleState, object: nil, queue: .main) { [weak self] n in
+            self?.receiveRipple(n.userInfo)
+        }
+        rippleCommand(["cmd": "refresh"])   // ask a running Ripple for its current state
         poll()
         timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in self?.poll() }
     }
@@ -69,7 +80,42 @@ final class NowPlaying: ObservableObject {
         if let url = info?.app.appURL { NSWorkspace.shared.open(url) }
     }
 
+    private func receiveRipple(_ u: [AnyHashable: Any]?) {
+        guard let u, let state = u["state"] as? String, state != "stopped" else { ripple = nil; poll(); return }
+        ripple = TrackInfo(app: .ripple, playing: state == "playing",
+                           title: u["title"] as? String ?? "", artist: u["artist"] as? String ?? "",
+                           album: u["album"] as? String ?? "", duration: u["duration"] as? Double ?? 0,
+                           position: u["position"] as? Double ?? 0, artURL: u["art"] as? String ?? "")
+        rippleAt = Date()
+        poll()
+    }
+    private var rippleAt = Date()
+
+    /// Ripple's last broadcast, with its position advanced to now.
+    private func currentRipple() -> TrackInfo? {
+        guard var r = ripple, PlayerApp.ripple.isRunning else { return nil }
+        if r.playing { r.position = min(r.duration, r.position + Date().timeIntervalSince(rippleAt)) }
+        return r
+    }
+
+    private func rippleCommand(_ info: [String: Any]) {
+        DistributedNotificationCenter.default().postNotificationName(Self.rippleCommand, object: nil,
+                                                                     userInfo: info, deliverImmediately: true)
+    }
+
     private func send(_ cmd: String, to app: PlayerApp) {
+        if app == .ripple {
+            switch cmd {
+            case "playpause": rippleCommand(["cmd": "toggle"])
+            case "next track": rippleCommand(["cmd": "next"])
+            case "previous track": rippleCommand(["cmd": "prev"])
+            default:
+                if cmd.hasPrefix("set player position to "), let t = Double(cmd.dropFirst(23)) {
+                    rippleCommand(["cmd": "seek", "position": t])
+                }
+            }
+            return
+        }
         q.async {
             _ = self.run("tell application id \"\(app.rawValue)\" to \(cmd)")
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self.poll() }
@@ -79,15 +125,19 @@ final class NowPlaying: ObservableObject {
     // MARK: Polling
     private func poll() {
         guard !busy else { return }
-        let running = PlayerApp.allCases.filter(\.isRunning)   // never launch a player by asking it
-        guard !running.isEmpty else { apply(nil); return }
+        let running = [PlayerApp.spotify, .music].filter(\.isRunning)   // never launch a player by asking it
+        let rip = currentRipple()
+        guard !running.isEmpty else { apply(rip); return }
         busy = true
         q.async {
-            var best: TrackInfo?
-            for app in running {
+            var best: TrackInfo? = rip?.playing == true ? rip : nil
+            if best == nil {
+              for app in running {
                 guard let t = self.query(app) else { continue }
                 if t.playing { best = t; break }
                 if best == nil { best = t }
+              }
+              if best?.playing != true, let rip { best = rip }
             }
             DispatchQueue.main.async {
                 self.busy = false
@@ -117,7 +167,7 @@ final class NowPlaying: ObservableObject {
 
     private func loadArt(_ t: TrackInfo, key: String) {
         switch t.app {
-        case .spotify:
+        case .spotify, .ripple:
             guard let url = URL(string: t.artURL) else { return }
             URLSession.shared.dataTask(with: url) { data, _, _ in
                 guard let data, let img = NSImage(data: data) else { return }
@@ -146,6 +196,8 @@ final class NowPlaying: ObservableObject {
                 return st & "\(s)" & (name of t) & "\(s)" & (artist of t) & "\(s)" & (album of t) & "\(s)" & (((duration of t) / 1000) as string) & "\(s)" & ((player position) as string) & "\(s)" & (artwork url of t)
             end tell
             """
+        case .ripple:
+            return nil
         case .music:
             src = """
             tell application id "com.apple.Music"
