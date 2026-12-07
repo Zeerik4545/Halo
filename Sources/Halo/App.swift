@@ -27,7 +27,9 @@ final class NotchPanel: NSPanel {
         acceptsMouseMovedEvents = true
         ignoresMouseEvents = true
     }
-    override var canBecomeKey: Bool { false }
+    /// Only take the keyboard when a tab needs typing (Tools); never activates Halo.
+    var allowsKey: () -> Bool = { false }
+    override var canBecomeKey: Bool { allowsKey() }
     override var canBecomeMain: Bool { false }
     // Allow sitting over the menu bar / notch.
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
@@ -55,6 +57,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         layout()
         panel.orderFrontRegardless()
 
+        panel.allowsKey = { [weak self] in self?.model.isOpen == true && self?.model.tab == .tools }
+        model.onClose = { [weak self] in self?.giveBackKeyboard() }
+
         let mask: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged, .leftMouseUp]
         if let g = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: { [weak self] _ in self?.track() }) {
             monitors.append(g)
@@ -62,9 +67,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let l = NSEvent.addLocalMonitorForEvents(matching: mask, handler: { [weak self] e in self?.track(); return e }) {
             monitors.append(l)
         }
+        // Click outside closes a notch that's holding the keyboard; Esc closes it too.
+        if let g = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown], handler: { [weak self] _ in
+            guard let self, self.model.isOpen, self.panel.isKeyWindow else { return }
+            self.model.close()
+        }) { monitors.append(g) }
+        if let l = NSEvent.addLocalMonitorForEvents(matching: .keyDown, handler: { [weak self] e in
+            if e.keyCode == 53, let self, self.model.isOpen { self.model.close(); return nil }
+            return e
+        }) { monitors.append(l) }
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
                                                object: nil, queue: .main) { [weak self] _ in self?.layout() }
         model.start()
+    }
+
+    /// Hand the keyboard back to whatever app you were in.
+    private func giveBackKeyboard() {
+        guard panel.isKeyWindow else { return }
+        panel.orderOut(nil)
+        panel.orderFrontRegardless()
     }
 
     /// Pick the screen with a notch (or the primary one) and pin the panel to its top centre.
@@ -120,7 +141,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             DispatchQueue.main.asyncAfter(deadline: .now() + (toShelf ? 0 : 0.1), execute: work)
         } else {
             pendingOpen?.cancel(); pendingOpen = nil
-            guard model.isOpen, !dragging, pendingClose == nil else { return }
+            // Stay open while you're typing in it; a click outside or Esc closes it.
+            guard model.isOpen, !dragging, !panel.isKeyWindow, pendingClose == nil else { return }
             let work = DispatchWorkItem { [weak self] in
                 self?.pendingClose = nil
                 self?.model.close()

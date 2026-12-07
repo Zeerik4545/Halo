@@ -43,6 +43,7 @@ struct NotchView: View {
             .background(Color.black)
             .clipShape(NotchShape(top: m.flare, bottom: m.bottomRadius))
             .shadow(color: .black.opacity(m.isOpen ? 0.55 : 0), radius: 14, y: 6)
+            .shadow(color: .yellow.opacity(!m.isOpen && m.activity == .claudeAttention ? 0.45 : 0), radius: 8)
             .onDrop(of: [.fileURL], isTargeted: $dropTargeted, perform: drop)
             .onChange(of: dropTargeted) { _, on in if on { m.tab = .shelf } }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -53,7 +54,7 @@ struct NotchView: View {
     @ViewBuilder private var content: some View {
         if m.isOpen {
             OpenView(battery: m.battery, calendar: m.calendar, shelf: m.shelf,
-                     clipboard: m.clipboard, timer: m.timer)
+                     clipboard: m.clipboard, timer: m.timer, claude: m.claude, toolbox: m.toolbox)
                 .transition(.opacity.combined(with: .scale(scale: 0.94, anchor: .top)))
         } else if m.timerDone {
             SideActivity(notch: m.notch, side: m.side) {
@@ -61,6 +62,14 @@ struct NotchView: View {
                     .symbolEffect(.pulse, options: .repeating)
             } right: {
                 Text("Time's up").font(.system(size: 12, weight: .semibold, design: .rounded)).foregroundStyle(.orange)
+            }
+            .transition(.opacity)
+        } else if m.hud == nil && m.activity == .claudeAttention {
+            SideActivity(notch: m.notch, side: m.side) {
+                Image(systemName: "hand.raised.fill").font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.yellow).symbolEffect(.pulse, options: .repeating)
+            } right: {
+                Text("Needs you").font(.system(size: 12, weight: .semibold, design: .rounded)).foregroundStyle(.yellow)
             }
             .transition(.opacity)
         } else if let hud = m.hud {
@@ -80,6 +89,24 @@ struct NotchView: View {
             } right: {
                 Text("\(m.battery.level)%").font(.system(size: 12, weight: .semibold, design: .rounded))
                     .foregroundStyle(.green).monospacedDigit()
+            }
+            .transition(.opacity)
+        } else if m.claudeDone {
+            SideActivity(notch: m.notch, side: m.side) {
+                Image(systemName: "checkmark.circle.fill").font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(.green)
+            } right: {
+                Text("Done").font(.system(size: 12, weight: .semibold, design: .rounded)).foregroundStyle(.green)
+            }
+            .transition(.opacity)
+        } else if case .working(let n) = m.claudeState {
+            SideActivity(notch: m.notch, side: m.side) {
+                Spinner().frame(width: 14, height: 14)
+            } right: {
+                Text(n > 1 ? "\(n) running" : (m.claude.working.first?.project ?? "Claude"))
+                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.white.opacity(0.85)).lineLimit(1).truncationMode(.tail)
+                    .padding(.horizontal, 6)
             }
             .transition(.opacity)
         } else if m.timerActive {
@@ -154,6 +181,8 @@ struct OpenView: View {
     @ObservedObject var shelf: Shelf
     @ObservedObject var clipboard: ClipboardModel
     @ObservedObject var timer: TimerModel
+    @ObservedObject var claude: ClaudeMonitor
+    @ObservedObject var toolbox: ToolboxModel
 
     var body: some View {
         VStack(spacing: 0) {
@@ -161,6 +190,8 @@ struct OpenView: View {
             Group {
                 switch m.tab {
                 case .home: home
+                case .claude: ClaudeTab(claude: claude)
+                case .tools: ToolsTab(tb: toolbox)
                 case .clipboard: ClipboardView(clipboard: clipboard)
                 case .shelf: ShelfView(shelf: shelf)
                 case .mirror: MirrorTab()
@@ -177,6 +208,8 @@ struct OpenView: View {
     private var header: some View {
         HStack(spacing: 4) {
             TabPill(icon: "house.fill", on: m.tab == .home) { m.tab = .home }
+            TabPill(icon: "sparkles", on: m.tab == .claude, badge: claude.attention != nil ? -1 : 0) { m.tab = .claude }
+            TabPill(icon: "curlybraces", on: m.tab == .tools) { m.tab = .tools }
             TabPill(icon: "doc.on.clipboard.fill", on: m.tab == .clipboard) { m.tab = .clipboard }
             TabPill(icon: "tray.full.fill", on: m.tab == .shelf, badge: shelf.items.count) { m.tab = .shelf }
             TabPill(icon: "camera.fill", on: m.tab == .mirror) { m.tab = .mirror }
@@ -239,10 +272,12 @@ struct TabPill: View {
                 Image(systemName: icon).font(.system(size: 11, weight: .semibold))
                 if badge > 0 {
                     Text("\(badge)").font(.system(size: 10, weight: .bold, design: .rounded))
+                } else if badge < 0 {
+                    Circle().fill(.yellow).frame(width: 6, height: 6)
                 }
             }
             .foregroundStyle(on ? .black : .white.opacity(hover ? 0.95 : 0.6))
-            .padding(.horizontal, 10).frame(height: 22)
+            .padding(.horizontal, 8).frame(height: 22)
             .background(Capsule().fill(on ? .white : .white.opacity(hover ? 0.14 : 0.07)))
         }
         .buttonStyle(.plain)
@@ -588,5 +623,188 @@ struct ShelfItem: View {
             Button("Remove from Shelf") { shelf.remove(url) }
         }
         .onAppear { Shelf.thumbnail(for: url, size: 64) { thumb = $0 } }
+    }
+}
+
+// MARK: - Claude Code
+
+struct Spinner: View {
+    var color: Color = .orange
+    var body: some View {
+        TimelineView(.animation) { ctx in
+            let a = ctx.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1) * 360
+            Circle().trim(from: 0.15, to: 0.85)
+                .stroke(color, style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
+                .rotationEffect(.degrees(a))
+        }
+    }
+}
+
+struct ClaudeTab: View {
+    @ObservedObject var claude: ClaudeMonitor
+
+    var body: some View {
+        if claude.sessions.isEmpty {
+            Placeholder(icon: "sparkles", text: "Start Claude Code in a terminal and it'll show up here")
+        } else {
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(spacing: 6) {
+                    ForEach(claude.sessions) { s in ClaudeRow(session: s, claude: claude) }
+                }
+            }
+        }
+    }
+}
+
+struct ClaudeRow: View {
+    let session: ClaudeSession
+    @ObservedObject var claude: ClaudeMonitor
+    @State private var hover = false
+
+    var body: some View {
+        HStack(spacing: 12) {
+            status.frame(width: 18, height: 18)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(session.project).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                Text(session.detail).font(.system(size: 11)).foregroundStyle(detailColor).lineLimit(1)
+            }
+            Spacer(minLength: 8)
+            if hover {
+                Text("Open terminal").font(.system(size: 10, weight: .semibold)).foregroundStyle(.white.opacity(0.6))
+                SmallButton(icon: "xmark") { claude.dismiss(session) }
+            } else if session.state == .working, let started = session.workStarted {
+                Text(started, style: .timer).font(.system(size: 11, weight: .medium, design: .rounded))
+                    .monospacedDigit().foregroundStyle(.white.opacity(0.5))
+            } else {
+                Text(session.updated, style: .relative).font(.system(size: 10)).foregroundStyle(.white.opacity(0.4))
+            }
+        }
+        .padding(.horizontal, 12).padding(.vertical, 8)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
+            .fill(session.state == .attention ? Color.yellow.opacity(0.14) : .white.opacity(hover ? 0.1 : 0.05)))
+        .contentShape(Rectangle())
+        .onHover { hover = $0 }
+        .onTapGesture { claude.focus(session) }
+    }
+
+    @ViewBuilder private var status: some View {
+        switch session.state {
+        case .working: Spinner()
+        case .attention:
+            Image(systemName: "hand.raised.fill").foregroundStyle(.yellow).symbolEffect(.pulse, options: .repeating)
+        case .done: Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+        case .idle: Image(systemName: "moon.zzz.fill").foregroundStyle(.white.opacity(0.4))
+        }
+    }
+
+    private var detailColor: Color {
+        session.state == .attention ? .yellow : .white.opacity(0.55)
+    }
+}
+
+// MARK: - Dev tools
+
+struct ToolsTab: View {
+    @ObservedObject var tb: ToolboxModel
+    @State private var copied = false
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            // Input
+            VStack(spacing: 6) {
+                ZStack(alignment: .topLeading) {
+                    TextEditor(text: $tb.input)
+                        .font(.system(size: 11, design: .monospaced))
+                        .scrollContentBackground(.hidden)
+                        .padding(4)
+                    if tb.input.isEmpty {
+                        Text("Paste JSON, a JWT, Base64, a timestamp…")
+                            .font(.system(size: 11)).foregroundStyle(.white.opacity(0.35))
+                            .padding(.horizontal, 9).padding(.vertical, 4)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(.white.opacity(0.07)))
+                HStack {
+                    SmallTextButton(title: "Paste", icon: "doc.on.clipboard") {
+                        tb.input = NSPasteboard.general.string(forType: .string) ?? ""
+                    }
+                    Spacer()
+                    if !tb.input.isEmpty { SmallTextButton(title: "Clear", icon: "xmark") { tb.input = "" } }
+                }
+            }
+            .frame(width: 200)
+
+            // Actions
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 4), GridItem(.flexible(), spacing: 4)], spacing: 4) {
+                ForEach(DevAction.allCases) { a in
+                    ActionChip(title: a.rawValue, on: tb.action == a) { tb.run(a) }
+                }
+            }
+            .frame(width: 176)
+
+            // Output
+            ZStack(alignment: .topTrailing) {
+                ScrollView {
+                    Group {
+                        if let e = tb.error {
+                            Text(e).foregroundStyle(.red.opacity(0.9))
+                        } else if tb.output.isEmpty {
+                            Text("Result shows here").foregroundStyle(.white.opacity(0.3))
+                        } else {
+                            Text(tb.output).textSelection(.enabled)
+                        }
+                    }
+                    .font(.system(size: 11, design: .monospaced))
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                    .padding(8)
+                }
+                if !tb.output.isEmpty {
+                    SmallTextButton(title: copied ? "Copied" : "Copy", icon: copied ? "checkmark" : "doc.on.doc") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(tb.output, forType: .string)
+                        copied = true
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { copied = false }
+                    }
+                    .padding(5)
+                }
+            }
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(.white.opacity(0.04)))
+            .frame(maxWidth: .infinity)
+        }
+    }
+}
+
+struct ActionChip: View {
+    var title: String
+    var on: Bool
+    var action: () -> Void
+    @State private var hover = false
+    var body: some View {
+        Button(action: action) {
+            Text(title).font(.system(size: 10.5, weight: .semibold)).lineLimit(1)
+                .foregroundStyle(on ? .black : .white.opacity(0.85))
+                .frame(maxWidth: .infinity).frame(height: 24)
+                .background(RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(on ? Color.white : .white.opacity(hover ? 0.15 : 0.07)))
+        }
+        .buttonStyle(.plain)
+        .onHover { hover = $0 }
+    }
+}
+
+struct SmallTextButton: View {
+    var title: String
+    var icon: String
+    var action: () -> Void
+    @State private var hover = false
+    var body: some View {
+        Button(action: action) {
+            Label(title, systemImage: icon).font(.system(size: 10, weight: .semibold))
+                .padding(.horizontal, 8).frame(height: 20)
+                .background(Capsule().fill(.white.opacity(hover ? 0.2 : 0.1)))
+        }
+        .buttonStyle(.plain)
+        .onHover { hover = $0 }
     }
 }

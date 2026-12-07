@@ -1,7 +1,7 @@
 import SwiftUI
 import ServiceManagement
 
-enum Tab: CaseIterable { case home, clipboard, shelf, mirror }
+enum Tab: CaseIterable { case home, claude, tools, clipboard, shelf, mirror }
 
 struct HUD: Equatable {
     enum Kind: Equatable { case volume, brightness }
@@ -18,27 +18,36 @@ final class NotchModel: ObservableObject {
     @Published var chargeFlash = false
     @Published var timerActive = false
     @Published var timerDone = false
+    @Published var claudeDone = false
+    @Published private(set) var claudeState: ClaudeLive = .none
+    enum ClaudeLive: Equatable { case none, working(Int), attention }
 
     let battery = BatteryMonitor()
     let calendar = CalendarModel()
     let shelf = Shelf()
     let clipboard = ClipboardModel()
     let timer = TimerModel()
+    let claude = ClaudeMonitor()
+    let toolbox = ToolboxModel()
     private let volume = VolumeMonitor()
     private let brightness = BrightnessMonitor()
     private var hudHide: DispatchWorkItem?
     private var chargeHide: DispatchWorkItem?
     private var doneHide: DispatchWorkItem?
+    private var claudeDoneHide: DispatchWorkItem?
 
     static let openWidth: CGFloat = 660
     static let openBody: CGFloat = 176
 
-    enum Activity: Equatable { case none, charge, timer, timerDone, hud(HUD.Kind) }
+    enum Activity: Equatable { case none, charge, timer, timerDone, hud(HUD.Kind), claudeWorking, claudeAttention, claudeDone }
 
     var activity: Activity {
         if timerDone { return .timerDone }
         if let hud { return .hud(hud.kind) }
+        if claudeState == .attention { return .claudeAttention }
         if chargeFlash { return .charge }
+        if claudeDone { return .claudeDone }
+        if case .working = claudeState { return .claudeWorking }
         if timerActive { return .timer }
         return .none
     }
@@ -49,7 +58,9 @@ final class NotchModel: ObservableObject {
         case .none: return 0
         case .charge, .timer: return 66
         case .hud: return 96
-        case .timerDone: return 104
+        case .timerDone, .claudeAttention: return 104
+        case .claudeWorking: return 104
+        case .claudeDone: return 80
         }
     }
 
@@ -73,18 +84,43 @@ final class NotchModel: ObservableObject {
         volume.onChange = { [weak self] v, muted in self?.showHUD(HUD(kind: .volume, value: v, muted: muted)) }
         brightness.onChange = { [weak self] v in self?.showHUD(HUD(kind: .brightness, value: v)) }
         brightness.start()
+        claude.onChange = { [weak self] in self?.updateClaude() }
+        claude.onAttention = { _ in NSSound(named: "Ping")?.play() }
+        claude.onFinished = { [weak self] s in self?.flashClaudeDone(sound: s.lastRun >= 15) }
+        claude.start()
+    }
+
+    private func updateClaude() {
+        if claude.attention != nil { claudeState = .attention }
+        else if !claude.working.isEmpty { claudeState = .working(claude.working.count) }
+        else { claudeState = .none }
+    }
+
+    private func flashClaudeDone(sound: Bool) {
+        if sound { NSSound(named: "Pop")?.play() }
+        guard !isOpen else { return }
+        claudeDone = true
+        claudeDoneHide?.cancel()
+        let w = DispatchWorkItem { [weak self] in self?.claudeDone = false }
+        claudeDoneHide = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4, execute: w)
     }
 
     func open() {
         hud = nil
         timerDone = false
+        if claudeState != .none || claudeDone { tab = .claude }
+        claudeDone = false
         isOpen = true
         calendar.refresh()
     }
 
+    var onClose: (() -> Void)?
+
     func close() {
         isOpen = false
         tab = .home
+        onClose?()
     }
 
     private func showHUD(_ h: HUD) {
