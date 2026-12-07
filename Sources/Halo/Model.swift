@@ -1,7 +1,7 @@
 import SwiftUI
 import ServiceManagement
 
-enum Tab { case home, shelf }
+enum Tab: CaseIterable { case home, clipboard, shelf, mirror }
 
 struct HUD: Equatable {
     enum Kind: Equatable { case volume, brightness }
@@ -16,26 +16,30 @@ final class NotchModel: ObservableObject {
     @Published var tab: Tab = .home
     @Published var hud: HUD?
     @Published var chargeFlash = false
-    @Published var musicActive = false
+    @Published var timerActive = false
+    @Published var timerDone = false
 
-    let player = NowPlaying()
     let battery = BatteryMonitor()
     let calendar = CalendarModel()
     let shelf = Shelf()
+    let clipboard = ClipboardModel()
+    let timer = TimerModel()
     private let volume = VolumeMonitor()
     private let brightness = BrightnessMonitor()
     private var hudHide: DispatchWorkItem?
     private var chargeHide: DispatchWorkItem?
+    private var doneHide: DispatchWorkItem?
 
-    static let openWidth: CGFloat = 640
-    static let openBody: CGFloat = 172
+    static let openWidth: CGFloat = 660
+    static let openBody: CGFloat = 176
 
-    enum Activity: Equatable { case none, music, charge, hud(HUD.Kind) }
+    enum Activity: Equatable { case none, charge, timer, timerDone, hud(HUD.Kind) }
 
     var activity: Activity {
+        if timerDone { return .timerDone }
         if let hud { return .hud(hud.kind) }
         if chargeFlash { return .charge }
-        if musicActive { return .music }
+        if timerActive { return .timer }
         return .none
     }
 
@@ -43,9 +47,9 @@ final class NotchModel: ObservableObject {
     var side: CGFloat {
         switch activity {
         case .none: return 0
-        case .music: return notch.height + 14
-        case .charge: return 66
+        case .charge, .timer: return 66
         case .hud: return 96
+        case .timerDone: return 104
         }
     }
 
@@ -60,11 +64,12 @@ final class NotchModel: ObservableObject {
     var layoutKey: LayoutKey { LayoutKey(open: isOpen, activity: activity, notch: notch) }
 
     func start() {
-        player.onActiveChange = { [weak self] active in self?.musicActive = active }
-        player.start()
         battery.onPlug = { [weak self] in self?.flashCharge() }
         battery.start()
         calendar.start()
+        clipboard.start()
+        timer.onChange = { [weak self] running in self?.timerActive = running }
+        timer.onDone = { [weak self] in self?.flashTimerDone() }
         volume.onChange = { [weak self] v, muted in self?.showHUD(HUD(kind: .volume, value: v, muted: muted)) }
         brightness.onChange = { [weak self] v in self?.showHUD(HUD(kind: .brightness, value: v)) }
         brightness.start()
@@ -72,6 +77,7 @@ final class NotchModel: ObservableObject {
 
     func open() {
         hud = nil
+        timerDone = false
         isOpen = true
         calendar.refresh()
     }
@@ -97,6 +103,16 @@ final class NotchModel: ObservableObject {
         let w = DispatchWorkItem { [weak self] in self?.chargeFlash = false }
         chargeHide = w
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.5, execute: w)
+    }
+
+    private func flashTimerDone() {
+        NSSound(named: "Glass")?.play()
+        guard !isOpen else { return }
+        timerDone = true
+        doneHide?.cancel()
+        let w = DispatchWorkItem { [weak self] in self?.timerDone = false }
+        doneHide = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5, execute: w)
     }
 
     // MARK: Launch at login

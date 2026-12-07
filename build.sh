@@ -22,6 +22,7 @@ cat > $APP/Contents/Info.plist <<PLIST
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSUIElement</key><true/>
   <key>NSAppleEventsUsageDescription</key><string>Halo shows and controls what's playing in Spotify and Music.</string>
+  <key>NSCameraUsageDescription</key><string>Halo shows a mirror preview from your camera.</string>
   <key>NSCalendarsFullAccessUsageDescription</key><string>Halo shows your next calendar event in the notch.</string>
 </dict></plist>
 PLIST

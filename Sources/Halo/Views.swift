@@ -52,8 +52,17 @@ struct NotchView: View {
 
     @ViewBuilder private var content: some View {
         if m.isOpen {
-            OpenView(player: m.player, battery: m.battery, calendar: m.calendar, shelf: m.shelf)
+            OpenView(battery: m.battery, calendar: m.calendar, shelf: m.shelf,
+                     clipboard: m.clipboard, timer: m.timer)
                 .transition(.opacity.combined(with: .scale(scale: 0.94, anchor: .top)))
+        } else if m.timerDone {
+            SideActivity(notch: m.notch, side: m.side) {
+                Image(systemName: "bell.fill").font(.system(size: 13, weight: .semibold)).foregroundStyle(.orange)
+                    .symbolEffect(.pulse, options: .repeating)
+            } right: {
+                Text("Time's up").font(.system(size: 12, weight: .semibold, design: .rounded)).foregroundStyle(.orange)
+            }
+            .transition(.opacity)
         } else if let hud = m.hud {
             SideActivity(notch: m.notch, side: m.side) {
                 Image(systemName: hudIcon(hud))
@@ -73,11 +82,16 @@ struct NotchView: View {
                     .foregroundStyle(.green).monospacedDigit()
             }
             .transition(.opacity)
-        } else if m.musicActive {
+        } else if m.timerActive {
             SideActivity(notch: m.notch, side: m.side) {
-                ArtView(image: m.player.artwork, size: m.notch.height - 10, radius: 5)
+                Image(systemName: m.timer.isPaused ? "pause.fill" : "timer")
+                    .font(.system(size: 13, weight: .semibold)).foregroundStyle(.orange)
             } right: {
-                Bars(playing: true).frame(width: 16, height: 12)
+                TimelineView(.periodic(from: .now, by: 1)) { ctx in
+                    Text(TimerModel.format(m.timer.remaining(at: ctx.date)))
+                        .font(.system(size: 12, weight: .semibold, design: .rounded)).monospacedDigit()
+                        .foregroundStyle(.orange)
+                }
             }
             .transition(.opacity)
         }
@@ -131,49 +145,15 @@ struct LevelBar: View {
     }
 }
 
-/// Little equaliser bars.
-struct Bars: View {
-    var playing: Bool
-    var body: some View {
-        TimelineView(.animation(paused: !playing)) { ctx in
-            let t = ctx.date.timeIntervalSinceReferenceDate
-            HStack(alignment: .center, spacing: 2) {
-                ForEach(0..<4) { i in
-                    let h = playing ? 0.3 + 0.7 * abs(sin(t * (5 + Double(i) * 1.7) + Double(i))) : 0.25
-                    Capsule().fill(.white).frame(width: 2.5).frame(height: 12 * h)
-                }
-            }
-        }
-    }
-}
-
-struct ArtView: View {
-    var image: NSImage?
-    var size: CGFloat
-    var radius: CGFloat
-    var body: some View {
-        ZStack {
-            if let image {
-                Image(nsImage: image).resizable().aspectRatio(contentMode: .fill)
-            } else {
-                LinearGradient(colors: [Color(white: 0.22), Color(white: 0.12)], startPoint: .top, endPoint: .bottom)
-                Image(systemName: "music.note").font(.system(size: size * 0.38, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.5))
-            }
-        }
-        .frame(width: size, height: size)
-        .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
-    }
-}
-
 // MARK: - Open state
 
 struct OpenView: View {
     @EnvironmentObject var m: NotchModel
-    @ObservedObject var player: NowPlaying
     @ObservedObject var battery: BatteryMonitor
     @ObservedObject var calendar: CalendarModel
     @ObservedObject var shelf: Shelf
+    @ObservedObject var clipboard: ClipboardModel
+    @ObservedObject var timer: TimerModel
 
     var body: some View {
         VStack(spacing: 0) {
@@ -181,7 +161,9 @@ struct OpenView: View {
             Group {
                 switch m.tab {
                 case .home: home
+                case .clipboard: ClipboardView(clipboard: clipboard)
                 case .shelf: ShelfView(shelf: shelf)
+                case .mirror: MirrorTab()
                 }
             }
             .padding(.horizontal, 20)
@@ -195,7 +177,9 @@ struct OpenView: View {
     private var header: some View {
         HStack(spacing: 4) {
             TabPill(icon: "house.fill", on: m.tab == .home) { m.tab = .home }
+            TabPill(icon: "doc.on.clipboard.fill", on: m.tab == .clipboard) { m.tab = .clipboard }
             TabPill(icon: "tray.full.fill", on: m.tab == .shelf, badge: shelf.items.count) { m.tab = .shelf }
+            TabPill(icon: "camera.fill", on: m.tab == .mirror) { m.tab = .mirror }
             Spacer()
             if battery.present {
                 HStack(spacing: 5) {
@@ -235,10 +219,9 @@ struct OpenView: View {
 
     private var home: some View {
         HStack(spacing: 18) {
-            NowPlayingCard(player: player)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            Rectangle().fill(.white.opacity(0.1)).frame(width: 1).padding(.vertical, 6)
-            ClockCard(calendar: calendar).frame(width: 178, alignment: .leading)
+            ClockAgenda(calendar: calendar).frame(maxWidth: .infinity, alignment: .leading)
+            Rectangle().fill(.white.opacity(0.1)).frame(width: 1).padding(.vertical, 4)
+            TimerCard(timer: timer).frame(width: 250)
         }
     }
 }
@@ -253,13 +236,13 @@ struct TabPill: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 4) {
-                Image(systemName: icon).font(.system(size: 12, weight: .semibold))
+                Image(systemName: icon).font(.system(size: 11, weight: .semibold))
                 if badge > 0 {
                     Text("\(badge)").font(.system(size: 10, weight: .bold, design: .rounded))
                 }
             }
             .foregroundStyle(on ? .black : .white.opacity(hover ? 0.95 : 0.6))
-            .padding(.horizontal, 11).frame(height: 22)
+            .padding(.horizontal, 10).frame(height: 22)
             .background(Capsule().fill(on ? .white : .white.opacity(hover ? 0.14 : 0.07)))
         }
         .buttonStyle(.plain)
@@ -269,8 +252,9 @@ struct TabPill: View {
 
 struct IconButton: View {
     var icon: String
-    var size: CGFloat = 15
-    var pad: CGFloat = 34
+    var size: CGFloat = 13
+    var pad: CGFloat = 30
+    var tint: Color = .white
     var filled = false
     var action: () -> Void
     @State private var hover = false
@@ -280,9 +264,9 @@ struct IconButton: View {
             Image(systemName: icon)
                 .font(.system(size: size, weight: .semibold))
                 .contentTransition(.symbolEffect(.replace))
-                .foregroundStyle(filled ? .black : .white)
+                .foregroundStyle(filled ? .black : tint)
                 .frame(width: pad, height: pad)
-                .background(Circle().fill(filled ? .white : .white.opacity(hover ? 0.14 : 0)))
+                .background(Circle().fill(filled ? tint : .white.opacity(hover ? 0.16 : 0.08)))
                 .scaleEffect(hover ? 1.06 : 1)
         }
         .buttonStyle(.plain)
@@ -290,114 +274,45 @@ struct IconButton: View {
     }
 }
 
-// MARK: - Now playing
+// MARK: - Home: clock + agenda
 
-struct NowPlayingCard: View {
-    @ObservedObject var player: NowPlaying
-
-    var body: some View {
-        HStack(spacing: 14) {
-            ArtView(image: player.artwork, size: 112, radius: 14)
-                .shadow(color: .black.opacity(0.4), radius: 8, y: 4)
-                .onTapGesture { player.openPlayer() }
-            if let i = player.info {
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(i.title).font(.system(size: 15, weight: .semibold)).lineLimit(1)
-                    Text(i.artist).font(.system(size: 13)).foregroundStyle(.white.opacity(0.6)).lineLimit(1)
-                        .padding(.top, 2)
-                    Spacer(minLength: 6)
-                    Progress(player: player, duration: i.duration)
-                    HStack(spacing: 6) {
-                        IconButton(icon: "backward.fill", size: 14) { player.previous() }
-                        IconButton(icon: i.playing ? "pause.fill" : "play.fill", size: 15, pad: 36, filled: true) { player.playPause() }
-                        IconButton(icon: "forward.fill", size: 14) { player.next() }
-                        Spacer()
-                        Text(i.app.name).font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.4))
-                    }
-                    .padding(.top, 6)
-                }
-                .frame(height: 112)
-            } else {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Nothing playing").font(.system(size: 15, weight: .semibold))
-                    Text("Play something in Spotify or Music").font(.system(size: 12))
-                        .foregroundStyle(.white.opacity(0.5))
-                }
-            }
-        }
-    }
-}
-
-struct Progress: View {
-    @ObservedObject var player: NowPlaying
-    var duration: Double
-    @State private var hover = false
-
-    var body: some View {
-        TimelineView(.periodic(from: .now, by: 0.5)) { ctx in
-            let e = player.elapsed(at: ctx.date)
-            VStack(spacing: 3) {
-                GeometryReader { g in
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(.white.opacity(0.18))
-                        Capsule().fill(.white).frame(width: duration > 0 ? g.size.width * e / duration : 0)
-                    }
-                    .frame(height: hover ? 6 : 4)
-                    .frame(maxHeight: .infinity)
-                    .contentShape(Rectangle())
-                    .onTapGesture { loc in player.seek(to: loc.x / g.size.width) }
-                }
-                .frame(height: 10)
-                HStack {
-                    Text(fmt(e)); Spacer(); Text("-" + fmt(max(0, duration - e)))
-                }
-                .font(.system(size: 10, weight: .medium, design: .rounded)).monospacedDigit()
-                .foregroundStyle(.white.opacity(0.45))
-            }
-        }
-        .onHover { h in withAnimation(.easeOut(duration: 0.15)) { hover = h } }
-    }
-
-    private func fmt(_ s: Double) -> String {
-        let t = Int(s.rounded(.down))
-        return String(format: "%d:%02d", t / 60, t % 60)
-    }
-}
-
-// MARK: - Clock + calendar
-
-struct ClockCard: View {
+struct ClockAgenda: View {
     @ObservedObject var calendar: CalendarModel
 
     var body: some View {
         TimelineView(.everyMinute) { ctx in
             VStack(alignment: .leading, spacing: 0) {
-                Text(ctx.date, format: .dateTime.hour().minute())
-                    .font(.system(size: 34, weight: .light, design: .rounded)).monospacedDigit()
-                Text(ctx.date, format: .dateTime.weekday(.wide).month(.abbreviated).day())
-                    .font(.system(size: 12, weight: .medium)).foregroundStyle(.white.opacity(0.55))
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Text(ctx.date, format: .dateTime.hour().minute())
+                        .font(.system(size: 34, weight: .light, design: .rounded)).monospacedDigit()
+                    Text(ctx.date, format: .dateTime.weekday(.wide).month(.abbreviated).day())
+                        .font(.system(size: 12, weight: .medium)).foregroundStyle(.white.opacity(0.55))
+                }
                 Spacer(minLength: 8)
-                event(now: ctx.date)
+                agenda(now: ctx.date)
             }
-            .frame(height: 112, alignment: .topLeading)
+            .frame(maxHeight: .infinity, alignment: .topLeading)
         }
     }
 
-    @ViewBuilder private func event(now: Date) -> some View {
-        if let e = calendar.next {
-            HStack(spacing: 8) {
-                RoundedRectangle(cornerRadius: 2).fill(Color(nsColor: e.color)).frame(width: 3)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(e.title).font(.system(size: 12, weight: .semibold)).lineLimit(1)
-                    Text(when(e, now: now)).font(.system(size: 11)).foregroundStyle(.white.opacity(0.55))
-                }
-            }
-            .frame(height: 32)
-        } else {
-            Label(calendar.access ? "No more events" : "Calendar access off",
+    @ViewBuilder private func agenda(now: Date) -> some View {
+        if calendar.upcoming.isEmpty {
+            Label(calendar.access ? "Nothing else on your calendar" : "Calendar access is off",
                   systemImage: calendar.access ? "calendar" : "calendar.badge.exclamationmark")
                 .font(.system(size: 11, weight: .medium)).foregroundStyle(.white.opacity(0.45))
+                .padding(.bottom, 4)
+        } else {
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(Array(calendar.upcoming.enumerated()), id: \.offset) { _, e in
+                    HStack(spacing: 8) {
+                        RoundedRectangle(cornerRadius: 2).fill(Color(nsColor: e.color)).frame(width: 3, height: 24)
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text(e.title).font(.system(size: 12, weight: .semibold)).lineLimit(1)
+                            Text(when(e, now: now)).font(.system(size: 10.5)).foregroundStyle(.white.opacity(0.5))
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -410,6 +325,198 @@ struct ClockCard: View {
     }
 }
 
+// MARK: - Home: timer
+
+struct TimerCard: View {
+    @ObservedObject var timer: TimerModel
+    private let presets: [Double] = [1, 3, 5, 10, 15, 25, 45, 60]
+
+    var body: some View {
+        if timer.isRunning { running } else { picker }
+    }
+
+    private var picker: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label("Timer", systemImage: "timer").font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.7))
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 4), spacing: 6) {
+                ForEach(presets, id: \.self) { p in PresetChip(minutes: p) { timer.start(minutes: p) } }
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    private var running: some View {
+        TimelineView(.periodic(from: .now, by: 0.25)) { ctx in
+            let rem = timer.remaining(at: ctx.date)
+            HStack(spacing: 16) {
+                ZStack {
+                    Circle().stroke(.white.opacity(0.12), lineWidth: 6)
+                    Circle().trim(from: 0, to: timer.total > 0 ? rem / timer.total : 0)
+                        .stroke(.orange, style: StrokeStyle(lineWidth: 6, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                        .animation(.linear(duration: 0.25), value: rem)
+                    Text(TimerModel.format(rem))
+                        .font(.system(size: 18, weight: .semibold, design: .rounded)).monospacedDigit()
+                        .foregroundStyle(timer.isPaused ? .white.opacity(0.5) : .white)
+                }
+                .frame(width: 104, height: 104)
+                VStack(spacing: 8) {
+                    IconButton(icon: timer.isPaused ? "play.fill" : "pause.fill", size: 14, pad: 36,
+                               tint: .orange, filled: true) { timer.pauseResume() }
+                    HStack(spacing: 8) {
+                        IconButton(icon: "plus", size: 12) { timer.add(minutes: 1) }
+                        IconButton(icon: "xmark", size: 12) { timer.cancel() }
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+}
+
+struct PresetChip: View {
+    var minutes: Double
+    var action: () -> Void
+    @State private var hover = false
+    var body: some View {
+        Button(action: action) {
+            Text(minutes >= 60 ? "\(Int(minutes / 60))h" : "\(Int(minutes))m")
+                .font(.system(size: 13, weight: .semibold, design: .rounded))
+                .frame(maxWidth: .infinity).frame(height: 34)
+                .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(hover ? Color.orange.opacity(0.3) : .white.opacity(0.08)))
+        }
+        .buttonStyle(.plain)
+        .onHover { hover = $0 }
+    }
+}
+
+// MARK: - Clipboard
+
+struct ClipboardView: View {
+    @ObservedObject var clipboard: ClipboardModel
+
+    var body: some View {
+        if clipboard.items.isEmpty {
+            Placeholder(icon: "doc.on.clipboard", text: "Things you copy will show up here")
+        } else {
+            VStack(alignment: .leading, spacing: 8) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 10) {
+                        ForEach(clipboard.items) { item in ClipCard(item: item, clipboard: clipboard) }
+                    }
+                }
+                HStack {
+                    Text("Click to copy · pin to keep").font(.system(size: 10)).foregroundStyle(.white.opacity(0.4))
+                    Spacer()
+                    Button("Clear") { clipboard.clearUnpinned() }
+                        .buttonStyle(.plain).font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.6))
+                }
+            }
+        }
+    }
+}
+
+struct ClipCard: View {
+    let item: ClipItem
+    @ObservedObject var clipboard: ClipboardModel
+    @State private var hover = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Group {
+                if let t = item.text {
+                    Text(t.trimmingCharacters(in: .whitespacesAndNewlines))
+                        .font(.system(size: 11)).lineLimit(5)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                } else if let img = item.image {
+                    Image(nsImage: img).resizable().aspectRatio(contentMode: .fit)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }
+            HStack(spacing: 4) {
+                if item.pinned { Image(systemName: "pin.fill").font(.system(size: 8)).foregroundStyle(.orange) }
+                Text(item.date, style: .relative).font(.system(size: 9)).foregroundStyle(.white.opacity(0.4))
+                    .lineLimit(1)
+            }
+        }
+        .padding(9)
+        .frame(width: 148, height: 108)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(.white.opacity(hover ? 0.13 : 0.07)))
+        .overlay(alignment: .topTrailing) {
+            if hover {
+                HStack(spacing: 2) {
+                    SmallButton(icon: item.pinned ? "pin.slash.fill" : "pin.fill") { clipboard.togglePin(item) }
+                    SmallButton(icon: "trash.fill") { clipboard.remove(item) }
+                }
+                .padding(5)
+            }
+        }
+        .overlay {
+            if clipboard.justCopied == item.id {
+                RoundedRectangle(cornerRadius: 12, style: .continuous).fill(.black.opacity(0.7))
+                    .overlay(Label("Copied", systemImage: "checkmark.circle.fill")
+                        .font(.system(size: 12, weight: .semibold)).foregroundStyle(.green))
+                    .transition(.opacity)
+            }
+        }
+        .animation(.easeOut(duration: 0.15), value: clipboard.justCopied)
+        .contentShape(Rectangle())
+        .onHover { hover = $0 }
+        .onTapGesture { clipboard.copy(item) }
+    }
+}
+
+struct SmallButton: View {
+    var icon: String
+    var action: () -> Void
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: icon).font(.system(size: 9, weight: .bold))
+                .frame(width: 20, height: 20).background(Circle().fill(.black.opacity(0.75)))
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+struct Placeholder: View {
+    var icon: String
+    var text: String
+    var body: some View {
+        RoundedRectangle(cornerRadius: 16, style: .continuous)
+            .strokeBorder(style: StrokeStyle(lineWidth: 1.5, dash: [6, 5]))
+            .foregroundStyle(.white.opacity(0.25))
+            .overlay {
+                VStack(spacing: 6) {
+                    Image(systemName: icon).font(.system(size: 22))
+                    Text(text).font(.system(size: 12, weight: .medium))
+                }
+                .foregroundStyle(.white.opacity(0.5))
+            }
+    }
+}
+
+// MARK: - Mirror
+
+struct MirrorTab: View {
+    @State private var denied = false
+    var body: some View {
+        Group {
+            if denied {
+                Placeholder(icon: "video.slash.fill",
+                            text: "Camera access is off. Turn it on in System Settings › Privacy › Camera")
+            } else {
+                MirrorView(denied: $denied)
+                    .frame(width: 250, height: 140)
+                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
 // MARK: - Shelf
 
 struct ShelfView: View {
@@ -417,16 +524,7 @@ struct ShelfView: View {
 
     var body: some View {
         if shelf.items.isEmpty {
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(style: StrokeStyle(lineWidth: 1.5, dash: [6, 5]))
-                .foregroundStyle(.white.opacity(0.25))
-                .overlay {
-                    VStack(spacing: 6) {
-                        Image(systemName: "tray.and.arrow.down.fill").font(.system(size: 22))
-                        Text("Drop files here to keep them handy").font(.system(size: 12, weight: .medium))
-                    }
-                    .foregroundStyle(.white.opacity(0.5))
-                }
+            Placeholder(icon: "tray.and.arrow.down.fill", text: "Drop files here to keep them handy")
         } else {
             VStack(alignment: .leading, spacing: 8) {
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -434,10 +532,15 @@ struct ShelfView: View {
                         ForEach(shelf.items, id: \.self) { url in ShelfItem(url: url, shelf: shelf) }
                     }
                 }
-                HStack {
+                HStack(spacing: 14) {
                     Text("Drag out to use · click to open").font(.system(size: 10))
                         .foregroundStyle(.white.opacity(0.4))
                     Spacer()
+                    Button { Shelf.airDrop(shelf.items) } label: {
+                        Label("AirDrop all", systemImage: "airplayaudio")
+                    }
+                    .buttonStyle(.plain).font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.blue)
                     Button("Clear") { shelf.clear() }
                         .buttonStyle(.plain).font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(.white.opacity(0.6))
@@ -479,6 +582,7 @@ struct ShelfItem: View {
         .onDrag { NSItemProvider(object: url as NSURL) }
         .contextMenu {
             Button("Open") { NSWorkspace.shared.open(url) }
+            Button("AirDrop") { Shelf.airDrop([url]) }
             Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
             Divider()
             Button("Remove from Shelf") { shelf.remove(url) }

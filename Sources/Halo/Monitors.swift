@@ -183,7 +183,7 @@ struct NextEvent {
 }
 
 final class CalendarModel: ObservableObject {
-    @Published var next: NextEvent?
+    @Published var upcoming: [NextEvent] = []
     @Published var access = false
     private let store = EKEventStore()
     private var timer: Timer?
@@ -205,12 +205,12 @@ final class CalendarModel: ObservableObject {
         guard access else { return }
         let now = Date()
         let pred = store.predicateForEvents(withStart: now, end: now.addingTimeInterval(36 * 3600), calendars: nil)
-        let e = store.events(matching: pred)
+        upcoming = store.events(matching: pred)
             .filter { !$0.isAllDay && $0.endDate > now }
             .sorted { $0.startDate < $1.startDate }
-            .first
-        next = e.map { NextEvent(title: $0.title ?? "Event", start: $0.startDate, end: $0.endDate,
-                                 color: $0.calendar.color ?? .systemBlue) }
+            .prefix(3)
+            .map { NextEvent(title: $0.title ?? "Event", start: $0.startDate, end: $0.endDate,
+                             color: $0.calendar.color ?? .systemBlue) }
     }
 }
 
@@ -233,6 +233,12 @@ final class Shelf: ObservableObject {
     func remove(_ url: URL) { items.removeAll { $0 == url }; save() }
     func clear() { items.removeAll(); save() }
     private func save() { UserDefaults.standard.set(items.map(\.path), forKey: key) }
+
+    static func airDrop(_ urls: [URL]) {
+        guard !urls.isEmpty, let svc = NSSharingService(named: .sendViaAirDrop) else { return }
+        NSApp.activate(ignoringOtherApps: true)
+        svc.perform(withItems: urls)
+    }
 
     static func thumbnail(for url: URL, size: CGFloat, done: @escaping (NSImage) -> Void) {
         let req = QLThumbnailGenerator.Request(fileAt: url, size: CGSize(width: size, height: size),
