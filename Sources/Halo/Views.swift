@@ -141,7 +141,7 @@ struct NotchView: View {
             .transition(.opacity)
         } else if case .working(let n) = m.claudeState {
             SideActivity(notch: m.notch, side: m.side) {
-                ClaudeSpinner().frame(width: 26, height: 26)
+                ClaudeSpinner().frame(width: m.notch.height - 2, height: m.notch.height - 2)
             } right: {
                 VStack(alignment: .leading, spacing: 0) {
                     Text(n > 1 ? "\(n) running" : (m.claude.working.first?.project ?? "Claude"))

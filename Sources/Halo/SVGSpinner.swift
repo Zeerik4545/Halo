@@ -33,6 +33,7 @@ struct ClaudeSpinner: View {
                     .resizable()
                     .interpolation(.high)
                     .aspectRatio(contentMode: .fit)
+                    .scaleEffect(1.22)   // the drawing fills ~80% of its frame; let it fill the box
             }
         }
     }
