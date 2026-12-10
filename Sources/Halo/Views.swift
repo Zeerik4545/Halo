@@ -34,16 +34,54 @@ struct NotchShape: Shape {
 struct NotchView: View {
     @EnvironmentObject var m: NotchModel
     @State private var dropTargeted = false
+    @State private var nudge = 0
+
+    /// Claude's light effects only show on the closed notch.
+    private var glowMode: EdgeGlow.Mode? {
+        guard !m.isOpen else { return nil }
+        switch m.activity {
+        case .claudeWorking: return .working
+        case .claudeAttention: return .attention
+        case .claudeDone: return .done
+        default: return nil
+        }
+    }
 
     var body: some View {
         let size = m.shapeSize
         content
             .frame(width: size.width, height: size.height, alignment: .top)
             .padding(.horizontal, m.flare)
-            .background(Color.black)
+            .background {
+                ZStack(alignment: .bottom) {
+                    Color.black
+                    if let g = glowMode { EdgeGlow(mode: g).transition(.opacity) }
+                }
+            }
             .clipShape(NotchShape(top: m.flare, bottom: m.bottomRadius))
+            .background {
+                if let g = glowMode, g != .done {
+                    NotchAura(color: g == .attention ? .yellow : .orange,
+                              range: g == .attention ? 0.18...0.6 : 0.04...0.2,
+                              speed: g == .attention ? 3.5 : 1.6,
+                              shape: NotchShape(top: m.flare, bottom: m.bottomRadius))
+                        .transition(.opacity)
+                }
+            }
             .shadow(color: .black.opacity(m.isOpen ? 0.55 : 0), radius: 14, y: 6)
-            .shadow(color: .yellow.opacity(!m.isOpen && m.activity == .claudeAttention ? 0.45 : 0), radius: 8)
+            .keyframeAnimator(initialValue: 0.0, trigger: nudge) { v, x in v.offset(x: x) } keyframes: { _ in
+                KeyframeTrack {
+                    CubicKeyframe(4, duration: 0.07)
+                    CubicKeyframe(-4, duration: 0.1)
+                    CubicKeyframe(3, duration: 0.09)
+                    CubicKeyframe(-1.5, duration: 0.09)
+                    CubicKeyframe(0, duration: 0.12)
+                }
+            }
+            .onChange(of: m.activity) { old, new in
+                if new == .claudeAttention && old != .claudeAttention { nudge += 1 }
+            }
+            .animation(.easeInOut(duration: 0.35), value: glowMode)
             .onDrop(of: [.fileURL], isTargeted: $dropTargeted, perform: drop)
             .onChange(of: dropTargeted) { _, on in if on { m.tab = .shelf } }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -67,9 +105,11 @@ struct NotchView: View {
         } else if m.hud == nil && m.activity == .claudeAttention {
             SideActivity(notch: m.notch, side: m.side) {
                 Image(systemName: "hand.raised.fill").font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.yellow).symbolEffect(.pulse, options: .repeating)
+                    .foregroundStyle(.yellow)
+                    .symbolEffect(.pulse, options: .repeating)
             } right: {
                 Text("Needs you").font(.system(size: 12, weight: .semibold, design: .rounded)).foregroundStyle(.yellow)
+                    .modifier(Shimmer(active: true, tint: .white))
             }
             .transition(.opacity)
         } else if let hud = m.hud {
@@ -93,20 +133,27 @@ struct NotchView: View {
             .transition(.opacity)
         } else if m.claudeDone {
             SideActivity(notch: m.notch, side: m.side) {
-                Image(systemName: "checkmark.circle.fill").font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(.green)
+                DoneMark()
             } right: {
                 Text("Done").font(.system(size: 12, weight: .semibold, design: .rounded)).foregroundStyle(.green)
+                    .transition(.push(from: .bottom))
             }
             .transition(.opacity)
         } else if case .working(let n) = m.claudeState {
             SideActivity(notch: m.notch, side: m.side) {
-                Spinner().frame(width: 14, height: 14)
+                ClaudeBurst().frame(width: 16, height: 16)
             } right: {
-                Text(n > 1 ? "\(n) running" : (m.claude.working.first?.project ?? "Claude"))
-                    .font(.system(size: 11, weight: .semibold, design: .rounded))
-                    .foregroundStyle(.white.opacity(0.85)).lineLimit(1).truncationMode(.tail)
-                    .padding(.horizontal, 6)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(n > 1 ? "\(n) running" : (m.claude.working.first?.project ?? "Claude"))
+                        .font(.system(size: 9, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.white.opacity(0.5))
+                    LiveDetail(text: m.claude.working.first?.detail ?? "",
+                               font: .system(size: 10.5, weight: .semibold, design: .rounded),
+                               color: .white.opacity(0.92), shimmer: true)
+                }
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 6)
             }
             .transition(.opacity)
         } else if m.timerActive {
@@ -649,8 +696,13 @@ struct ClaudeTab: View {
         } else {
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(spacing: 6) {
-                    ForEach(claude.sessions) { s in ClaudeRow(session: s, claude: claude) }
+                    ForEach(claude.sessions) { s in
+                        ClaudeRow(session: s, claude: claude)
+                            .transition(.asymmetric(insertion: .move(edge: .top).combined(with: .opacity),
+                                                    removal: .scale(scale: 0.9).combined(with: .opacity)))
+                    }
                 }
+                .animation(.spring(response: 0.4, dampingFraction: 0.85), value: claude.sessions.map(\.id))
             }
         }
     }
@@ -666,7 +718,8 @@ struct ClaudeRow: View {
             status.frame(width: 18, height: 18)
             VStack(alignment: .leading, spacing: 1) {
                 Text(session.project).font(.system(size: 13, weight: .semibold)).lineLimit(1)
-                Text(session.detail).font(.system(size: 11)).foregroundStyle(detailColor).lineLimit(1)
+                LiveDetail(text: session.detail, font: .system(size: 11), color: detailColor,
+                           shimmer: session.state == .working)
             }
             Spacer(minLength: 8)
             if hover {
@@ -680,21 +733,32 @@ struct ClaudeRow: View {
             }
         }
         .padding(.horizontal, 12).padding(.vertical, 8)
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
-            .fill(session.state == .attention ? Color.yellow.opacity(0.14) : .white.opacity(hover ? 0.1 : 0.05)))
+        .background {
+            ZStack(alignment: .bottom) {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(session.state == .attention ? Color.yellow.opacity(0.14) : .white.opacity(hover ? 0.1 : 0.05))
+                if session.state == .working { EdgeGlow(mode: .working).transition(.opacity) }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .animation(.easeInOut(duration: 0.3), value: session.state)
         .contentShape(Rectangle())
         .onHover { hover = $0 }
         .onTapGesture { claude.focus(session) }
     }
 
-    @ViewBuilder private var status: some View {
-        switch session.state {
-        case .working: Spinner()
-        case .attention:
-            Image(systemName: "hand.raised.fill").foregroundStyle(.yellow).symbolEffect(.pulse, options: .repeating)
-        case .done: Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-        case .idle: Image(systemName: "moon.zzz.fill").foregroundStyle(.white.opacity(0.4))
+    private var status: some View {
+        ZStack {
+            switch session.state {
+            case .working: ClaudeBurst()
+            case .attention:
+                Image(systemName: "hand.raised.fill").foregroundStyle(.yellow).symbolEffect(.pulse, options: .repeating)
+            case .done: DoneMark()
+            case .idle: Image(systemName: "moon.zzz.fill").foregroundStyle(.white.opacity(0.4))
+            }
         }
+        .id(session.state)
+        .transition(.scale(scale: 0.4).combined(with: .opacity))
     }
 
     private var detailColor: Color {
@@ -806,5 +870,181 @@ struct SmallTextButton: View {
         }
         .buttonStyle(.plain)
         .onHover { hover = $0 }
+    }
+}
+
+// MARK: - Claude animations
+
+/// Eight rays rippling around a slowly turning ring: Claude is working.
+struct ClaudeBurst: View {
+    var color: Color = .orange
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1 / 60)) { ctx in
+            let t = ctx.date.timeIntervalSinceReferenceDate
+            GeometryReader { g in
+                let s = min(g.size.width, g.size.height)
+                ZStack {
+                    ForEach(0..<8) { i in
+                        let p = (sin(t * 5 - Double(i) * .pi / 4) + 1) / 2
+                        Capsule()
+                            .fill(LinearGradient(colors: [color, Color(red: 1, green: 0.55, blue: 0.45)],
+                                                 startPoint: .top, endPoint: .bottom))
+                            .opacity(0.3 + 0.7 * p)
+                            .frame(width: s * 0.15, height: s * (0.24 + 0.18 * p))
+                            .offset(y: -s * 0.28)
+                            .rotationEffect(.degrees(Double(i) * 45))
+                    }
+                }
+                .frame(width: s, height: s)
+                .rotationEffect(.degrees(t * 45))
+                .shadow(color: color.opacity(0.7), radius: 3)
+            }
+        }
+    }
+}
+
+/// Light running along the bottom edge: a sweeping comet (working), a pulsing rim
+/// (needs you), or one green pass (done).
+struct EdgeGlow: View {
+    enum Mode: Equatable { case working, attention, done }
+    var mode: Mode
+    @State private var start = Date()
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1 / 60)) { ctx in
+            let t = ctx.date.timeIntervalSince(start)
+            GeometryReader { g in
+                let w = g.size.width
+                ZStack(alignment: .bottomLeading) {
+                    switch mode {
+                    case .working:
+                        // Ease back and forth so the light slows at each end.
+                        let x = (1 - cos(t * .pi / 1.6)) / 2
+                        comet(.orange, width: w * 0.32).offset(x: -w * 0.16 + x * (w * 0.84))
+                    case .attention:
+                        let p = (sin(t * 3.5) + 1) / 2
+                        Capsule().fill(Color.yellow.opacity(0.3 + 0.55 * p))
+                            .frame(height: 2.5).blur(radius: 1.2)
+                    case .done:
+                        let x = min(1, t / 0.9)
+                        comet(.green, width: w * 0.5)
+                            .offset(x: -w * 0.5 + (1 - pow(1 - x, 3)) * w * 1.5)
+                            .opacity(1 - max(0, (t - 0.8) / 0.5))
+                    }
+                }
+                .frame(width: w, height: g.size.height, alignment: .bottomLeading)
+            }
+        }
+        .onChange(of: mode) { start = Date() }
+        .allowsHitTesting(false)
+    }
+
+    private func comet(_ color: Color, width: CGFloat) -> some View {
+        Capsule()
+            .fill(LinearGradient(colors: [color.opacity(0), color, color.opacity(0)],
+                                 startPoint: .leading, endPoint: .trailing))
+            .frame(width: width, height: 2.5)
+            .blur(radius: 1.2)
+            .shadow(color: color, radius: 4)
+    }
+}
+
+/// Soft coloured glow breathing behind the notch.
+struct NotchAura: View {
+    var color: Color
+    var range: ClosedRange<Double>
+    var speed: Double
+    var shape: NotchShape
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1 / 30)) { ctx in
+            let p = (sin(ctx.date.timeIntervalSinceReferenceDate * speed) + 1) / 2
+            shape.fill(color)
+                .blur(radius: 8)
+                .opacity(range.lowerBound + (range.upperBound - range.lowerBound) * p)
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+/// Check that springs in with a ring rippling out.
+struct DoneMark: View {
+    @State private var pop = false
+    @State private var ring = false
+    var body: some View {
+        ZStack {
+            Circle().stroke(Color.green, lineWidth: 1.5)
+                .scaleEffect(ring ? 2.3 : 0.6)
+                .opacity(ring ? 0 : 0.9)
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(.green)
+                .scaleEffect(pop ? 1 : 0.2)
+                .rotationEffect(.degrees(pop ? 0 : -120))
+        }
+        .frame(width: 16, height: 16)
+        .onAppear {
+            withAnimation(.spring(response: 0.45, dampingFraction: 0.55)) { pop = true }
+            withAnimation(.easeOut(duration: 0.9)) { ring = true }
+        }
+    }
+}
+
+/// Status text that slides up when it changes. Brief "Thinking…" gaps between
+/// tool calls are skipped so it doesn't flicker on every step.
+struct LiveDetail: View {
+    var text: String
+    var font: Font
+    var color: Color
+    var shimmer = false
+    @State private var shown = ""
+    @State private var pending: DispatchWorkItem?
+
+    var body: some View {
+        ZStack(alignment: .leading) {
+            Text(shown)
+                .font(font)
+                .foregroundStyle(color)
+                .lineLimit(1)
+                .modifier(Shimmer(active: shimmer))
+                .id(shown)
+                .transition(.push(from: .bottom))
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .clipped()
+        .animation(.spring(response: 0.38, dampingFraction: 0.86), value: shown)
+        .onAppear { shown = text }
+        .onChange(of: text) { _, new in
+            pending?.cancel()
+            if new == "Thinking…" && !shown.isEmpty {
+                let w = DispatchWorkItem { shown = new }
+                pending = w
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.8, execute: w)
+            } else {
+                shown = new
+            }
+        }
+    }
+}
+
+/// A band of light gliding across text.
+struct Shimmer: ViewModifier {
+    var active: Bool
+    var tint: Color = .white
+    func body(content: Content) -> some View {
+        content.overlay {
+            if active {
+                TimelineView(.animation(minimumInterval: 1 / 30)) { ctx in
+                    let x = ctx.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.8) / 1.8
+                    GeometryReader { g in
+                        LinearGradient(colors: [.clear, tint.opacity(0.75), .clear],
+                                       startPoint: .leading, endPoint: .trailing)
+                            .frame(width: g.size.width * 0.45)
+                            .offset(x: -g.size.width * 0.45 + x * g.size.width * 1.9)
+                    }
+                }
+                .mask(content)
+                .allowsHitTesting(false)
+            }
+        }
     }
 }
