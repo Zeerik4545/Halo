@@ -141,7 +141,7 @@ struct NotchView: View {
             .transition(.opacity)
         } else if case .working(let n) = m.claudeState {
             SideActivity(notch: m.notch, side: m.side) {
-                ClaudeBurst().frame(width: 16, height: 16)
+                ClaudeSpinner().frame(width: 26, height: 26)
             } right: {
                 VStack(alignment: .leading, spacing: 0) {
                     Text(n > 1 ? "\(n) running" : (m.claude.working.first?.project ?? "Claude"))
@@ -750,7 +750,7 @@ struct ClaudeRow: View {
     private var status: some View {
         ZStack {
             switch session.state {
-            case .working: ClaudeBurst()
+            case .working: ClaudeSpinner().frame(width: 24, height: 24)
             case .attention:
                 Image(systemName: "hand.raised.fill").foregroundStyle(.yellow).symbolEffect(.pulse, options: .repeating)
             case .done: DoneMark()

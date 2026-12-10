@@ -79,6 +79,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
                                                object: nil, queue: .main) { [weak self] _ in self?.layout() }
         model.start()
+        _ = SVGSpinnerStore.shared   // warm up the spinner's web view
     }
 
     /// Hand the keyboard back to whatever app you were in.
