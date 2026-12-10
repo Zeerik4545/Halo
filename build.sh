@@ -7,7 +7,7 @@ APP=Halo.app
 rm -rf $APP
 mkdir -p $APP/Contents/MacOS $APP/Contents/Resources
 cp AppIcon.icns $APP/Contents/Resources/
-cp Resources/Circles.svg $APP/Contents/Resources/
+cp -R Resources/spinner $APP/Contents/Resources/
 cp .build/release/Halo $APP/Contents/MacOS/
 cp .build/release/HaloHook $APP/Contents/MacOS/halo-hook
 cat > $APP/Contents/Info.plist <<PLIST
